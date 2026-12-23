@@ -18,9 +18,14 @@ releasing a XTF version, either official or a `SNAPSHOT` for custom testing.
 
 ### Prerequisites
 1. Clone the upstream XTF repo, not a personal fork
-2. Ensure the following secrets/credentials are configured in GitHub for the upstream XTF repo:
+2. Ensure the following secrets/credentials are configured as environment secrets in the `maven-deploy` environment
+   of the upstream XTF repo (Settings -> Environments -> `maven-deploy`), not as repository secrets:
    - GPG key for signing artifacts (GPG_PRIVATE_KEY and GPG_PASSPHRASE secrets in GitHub)
    - JBoss repository access (JBOSS_REPO_USER and JBOSS_REPO_PASSWORD secrets in GitHub)
+3. GPG_PRIVATE_KEY must be an ASCII-armored secret key, for example the output of
+   `gpg --armor --export-secret-keys <KEY_ID>`, or `gpg --armor --export-secret-subkeys <SUBKEY_FPR>!` for a CI-only
+   subkey. A base64-encoded key is not accepted. With a subkey-only export, or a file holding several keys, also set
+   `MAVEN_GPG_KEY_FINGERPRINT` in the workflow.
 
 ### Creating a new tag and release
 
@@ -44,12 +49,19 @@ What is the new development version for "XTF"? (cz.xtf:xtf-parent) 1.3-SNAPSHOT:
 ```
 
 #### Step 2: Automatic deployment via GitHub Actions
-Once the tag is pushed to GitHub, the workflow `.github/workflows/xtf-maven-release.yml` automatically:
-1. Builds the project with `mvn install`
-2. Runs verification with `mvn clean verify`
-3. Sets up Maven credentials for JBoss repositories
-4. Imports GPG key for artifact signing
-5. Deploys to Maven repository with `mvn deploy -Prelease`
+Once the tag is pushed to GitHub, the workflow `.github/workflows/xtf-maven-release.yml` automatically runs the
+following jobs. The workflow also runs on every push to `main` (SNAPSHOT deploy), as well as on tags.
+
+The `build` job (no secrets):
+1. Checks that the code is well-formatted
+2. Builds the project with `mvn install`
+3. Runs verification with `mvn clean verify`
+
+Then the `deploy` job, which runs in the `maven-deploy` environment and needs the `build` job to succeed:
+1. Sets up Maven credentials for the JBoss repositories with `actions/setup-java`; the credentials are read from
+   environment variables (the `maven-deploy` environment secrets) and no values are written to `settings.xml`
+2. Deploys to Maven repository with `mvn deploy -Prelease -Dgpg.signer=bc`, signing the artifacts with the Bouncy Castle
+   signer from the key provided in the environment (no `gpg` binary or keyring is needed)
 
 The `release` profile (activated with `-Prelease`) includes:
 - GPG signing of artifacts (`maven-gpg-plugin`)
@@ -64,17 +76,22 @@ automatically synced to Maven Central repository.
 Check that the new version appears in the https://repository.jboss.org/nexus/content/groups/developer/cz/xtf/ repository 
 and that the GitHub tag was created successfully.
 
+### Local release
+Releases run locally use the default `gpg` signer of `maven-gpg-plugin` (version 3.2.8), which requires the `gpg`
+binary and a signing key in the local keyring. No extra configuration is needed. The `bc` signer is selected only on
+the CI command line (`-Dgpg.signer=bc`), not in the `pom.xml`.
+
 ## Snapshot release
 
-### Automatic deploy to XTF Snapshots repository when pushing branch
+### Automatic deploy to XTF Snapshots repository when pushing to main
 The XTF project is using GitHub _actions_ to deploy XTF snapshots to the JBoss Snapshots repository: 
 
 https://repository.jboss.org/nexus/repository/snapshots/
 
-This works automatically when a branch is pushed to the "upstream" repo.
+This works automatically when `main` is pushed to the "upstream" repo (other branches do not trigger a deploy).
 
-If you want this to work when pushing to your personal fork then you need to configure a number of GitHub _secrets_, 
-i.e.:
+If you want this to work when pushing `main` to your personal fork then you need to create a `maven-deploy`
+environment in the fork and configure a number of GitHub _environment secrets_ in it, i.e.:
 ```text
 JBOSS_REPO_USER=<jboss.org username>
 JBOSS_REPO_PASSWORD=<jboss.org password>
@@ -82,9 +99,10 @@ GPG_PASSPHRASE=<gpg password>
 GPG_PRIVATE_KEY=<gpg key>
 ```
 
-To set up these secrets, go to your XTF fork, click "Settings" in the top panel -> click "Secrets" in the 
-left menu -> click "New repository secret" in the top right corner and add all the above secrets (JBOSS_REPO_USER, 
-JBOSS_REPO_PASSWORD, GPG_PASSPHRASE, GPG_PRIVATE_KEY) as shown in: https://github.com/xtf-cz/xtf/settings/secrets/actions
+To set up these secrets, go to your XTF fork, click "Settings" in the top panel -> click "Environments" in the
+left menu -> click "New environment" and create `maven-deploy` (or open it if it already exists) -> click "Add
+environment secret" and add all the above secrets (JBOSS_REPO_USER, JBOSS_REPO_PASSWORD, GPG_PASSPHRASE,
+GPG_PRIVATE_KEY) as shown in: https://github.com/xtf-cz/xtf/settings/environments
 
 ### Manual deploy to the JBoss Snapshots repository
 If you want to deploy your XTF artifacts to the jboss-snapshots-repository, you will need to provide the required 
@@ -111,8 +129,9 @@ mvn clean deploy
 ```
 
 **Note**
-When using the mvn command above to deploy a new snapshot version, you don't need GPG_PASSPHRASE and GPG_PRIVATE_KEY as 
-the `-Prelease` profile is not used and thus there is no GPG signing of the artifacts.
+When using the mvn command above to deploy a new snapshot version, you don't need GPG_PASSPHRASE and GPG_PRIVATE_KEY as
+the `-Prelease` profile is not used and thus there is no GPG signing of the artifacts. The automatic GitHub Actions
+deploy does use `-Prelease`, so SNAPSHOTs published by CI are signed.
 
 **Important** 
 Consider changing the XTF version when deploying your custom snapshot, since anyone could redeploy it by providing 
